@@ -63,6 +63,8 @@ type routingRuntimeState struct {
 	sessionAffinitySubagents      bool
 	sessionAffinityRebindOn       string
 	sessionAffinityRebindOnModels []string
+	soonestResetSessionDrain      float64
+	soonestResetWeeklyDrain       float64
 }
 
 func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routingRuntimeState) bool {
@@ -70,7 +72,9 @@ func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routin
 		s.sessionAffinity == other.sessionAffinity &&
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
-		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn
+		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn &&
+		s.soonestResetSessionDrain == other.soonestResetSessionDrain &&
+		s.soonestResetWeeklyDrain == other.soonestResetWeeklyDrain
 }
 
 func (s routingRuntimeState) equal(other routingRuntimeState) bool {
@@ -96,6 +100,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 		state.strategy = "fill-first"
 	case "soonest-reset", "soonestreset", "sr":
 		state.strategy = "soonest-reset"
+		state.soonestResetSessionDrain = cfg.Routing.SoonestResetSessionDrainAt
+		state.soonestResetWeeklyDrain = cfg.Routing.SoonestResetWeeklyDrainAt
 	}
 	state.sessionAffinity = cfg.Routing.SessionAffinity
 	if ttl := strings.TrimSpace(cfg.Routing.SessionAffinityTTL); ttl != "" {
@@ -137,7 +143,10 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 	case "fill-first":
 		selector = &coreauth.FillFirstSelector{}
 	case "soonest-reset":
-		selector = &coreauth.SoonestResetSelector{}
+		selector = &coreauth.SoonestResetSelector{
+			SessionDrainAt: state.soonestResetSessionDrain,
+			WeeklyDrainAt:  state.soonestResetWeeklyDrain,
+		}
 	default:
 		selector = &coreauth.RoundRobinSelector{}
 	}
