@@ -578,3 +578,29 @@ func TestClaudeDatePinSessionIDIsolatesOpenCodeChildSessions(t *testing.T) {
 		t.Fatalf("standalone x-opencode-session-id key = %q, want distinct non-empty key", soloPin)
 	}
 }
+
+// Claude Code under an entrypoint that is not allowlisted (T3 Code) is
+// unconfirmed, and all its sessions open with the same text. The date pin must
+// follow the session it names: keyed on that text, every session shared one old
+// date until its first text reply, which then changed the date and with it the
+// whole prompt-cache prefix.
+func TestClaudeDatePinSessionIDForRequest_UnconfirmedClaudeCodeSession(t *testing.T) {
+	const sessionA = "33333333-4444-4555-8666-777777777777"
+	const sessionB = "88888888-9999-4aaa-8bbb-cccccccccccc"
+	const opening = `{"role":"user","content":[{"type":"text","text":"<system-reminder>\nCodebase and user instructions are shown below.\n</system-reminder>"}]}`
+	turn1 := []byte(`{"messages":[` + opening + `]}`)
+	turn2 := []byte(`{"messages":[` + opening + `,{"role":"assistant","content":[{"type":"text","text":"Checking."}]},{"role":"user","content":"go on"}]}`)
+	pin := func(sessionID string, body []byte) string {
+		return ClaudeDatePinSessionIDForRequest(http.Header{ClaudeCodeSessionHeader: {sessionID}}, body, body, false)
+	}
+
+	if first, second := pin(sessionA, turn1), pin(sessionA, turn2); first != sessionA || second != sessionA {
+		t.Fatalf("date pin keys = %q then %q, want %q on every turn", first, second, sessionA)
+	}
+	if other := pin(sessionB, turn1); other != sessionB {
+		t.Fatalf("date pin key of another session = %q, want %q", other, sessionB)
+	}
+	if invalid, none := pin("not-a-uuid", turn1), ClaudeDatePinSessionIDForRequest(nil, turn1, turn1, false); invalid != none {
+		t.Fatalf("date pin key with an invalid session = %q, want the content key %q", invalid, none)
+	}
+}

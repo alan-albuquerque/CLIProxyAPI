@@ -74,6 +74,12 @@ const openCodeSessionHeader = "X-Opencode-Session-Id"
 // without changing routing affinity.
 func ClaudeDatePinSessionIDForRequest(headers http.Header, originalPayload, translatedPayload []byte, confirmedClaudeCode bool, metadataSets ...map[string]any) string {
 	if !confirmedClaudeCode {
+		// The pin key stays local, so it can follow the session an unconfirmed
+		// Claude Code client names. Its message hash changes at the first text
+		// reply and is shared by every session that opens with the same text.
+		if parsed, errParse := uuid.Parse(normalizedSessionHeaderValue(headers, ClaudeCodeSessionHeader)); errParse == nil {
+			return parsed.String()
+		}
 		headers, originalPayload, translatedPayload = stripUnconfirmedClaudeSessionSignals(headers, originalPayload, translatedPayload)
 	}
 	identity := extractClaudeDatePinSessionIdentity(headers, originalPayload, translatedPayload, confirmedClaudeCode, metadataSets...)
