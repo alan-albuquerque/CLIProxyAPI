@@ -2950,6 +2950,37 @@ func isClaudeCodeCurrentDateReminder(text string) bool {
 	return strings.HasPrefix(text, claudeCodeCurrentDateReminderPrefix)
 }
 
+// claudeReminderSeparator is the text block separateLeadingClaudeSystemReminderDoc adds.
+const claudeReminderSeparator = "Context follows."
+
+// separateLeadingClaudeSystemReminderDoc puts a short text block before a first
+// user message that opens with a <system-reminder>. Without it, Anthropic drops
+// the messages' prompt cache once per session, on the request after the first
+// assistant reply that holds text, although the prefix sent is identical
+// (measured 2026-12-22 on claude-opus-5-6). It depends on the first message
+// alone, so every turn of a session gets the same prefix.
+func separateLeadingClaudeSystemReminderDoc(doc *ojson.Doc) bool {
+	firstUserIdx := firstClaudeUserMessageIndexDoc(doc)
+	if firstUserIdx < 0 {
+		return false
+	}
+	contentPath := fmt.Sprintf("messages.%d.content", firstUserIdx)
+	content := doc.Get(contentPath)
+	if !content.IsArray() {
+		return false
+	}
+	blocks := content.Array()
+	if len(blocks) == 0 || blocks[0].Get("type").String() != "text" || !isClaudeCodeContextReminder(blocks[0].Get("text").String()) {
+		return false
+	}
+	rawBlocks := make([]string, 0, len(blocks)+1)
+	rawBlocks = append(rawBlocks, buildTextBlock(claudeReminderSeparator, nil))
+	for _, block := range blocks {
+		rawBlocks = append(rawBlocks, block.Raw)
+	}
+	return doc.SetRawBytes(contentPath, []byte("["+strings.Join(rawBlocks, ",")+"]")) == nil
+}
+
 // stripLeadingClaudeCodeCurrentDateReminders removes one or more leading
 // currentDate reminder blocks from a raw string user message while preserving
 // any user text that follows the closing tag.
@@ -3738,6 +3769,11 @@ func applyCloakingInternalDoc(
 	workload := getWorkloadFromContext(ctx)
 
 	isProbeOrHelper := isClaudeProbeOrHelperRequestDoc(doc)
+	// The reminder routes put the caller system prompt in this same message and
+	// deduplicate it there, so only the mid-conversation route is separated.
+	if !isProbeOrHelper && !settings.callerSystemAsReminder && !claudeUsesLegacySystemReminderDoc(doc) {
+		separateLeadingClaudeSystemReminderDoc(doc)
+	}
 	isSubagent := false
 	prevReq := ""
 	promptID := ""
