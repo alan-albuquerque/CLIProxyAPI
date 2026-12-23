@@ -14,6 +14,7 @@ import (
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -1117,6 +1118,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 	availableByPriority := make(map[int][]*Auth)
 	cooldownCount := 0
 	unauthorizedCount := 0
+	loginWait := false
 	var earliest time.Time
 	var blockingReasons CredentialBlockingSummary
 	for _, candidate := range auths {
@@ -1136,6 +1138,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 		if reason != blockReasonDisabled && next.After(now) && (earliest.IsZero() || next.Before(earliest)) {
 			earliest = next
 		}
+		loginWait = loginWait || awaitsLogin(reason, next)
 		if hasUnauthorizedAuthFailure(candidate) {
 			unauthorizedCount++
 		}
@@ -1172,6 +1175,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 				HTTPStatus: http.StatusServiceUnavailable,
 			}, terminalCause)
 		}
+		earliest = capLoginRetry(earliest, now, loginWait)
 		return nil, newAuthUnavailableErrorWithCauseAndSummary(earliest, now, lastCandidateErr, blockingReasons.BlockingSummary())
 	}
 
@@ -3613,7 +3617,9 @@ func authCoolingSummary(auth *Auth, model string, next time.Time, now time.Time)
 	}
 	ident := formatAuthIdentity(auth, auth.Provider)
 	reason := ""
-	if model != "" && len(auth.ModelStates) > 0 {
+	if next.IsZero() {
+		reason = loginWaitReason(auth)
+	} else if model != "" && len(auth.ModelStates) > 0 {
 		if state := existingModelState(auth, model); state != nil {
 			reason = cooldownReason(state.StatusMessage, state.Quota, state.LastError)
 		}
@@ -3624,11 +3630,11 @@ func authCoolingSummary(auth *Auth, model string, next time.Time, now time.Time)
 	if reason == "" {
 		reason = "cooldown"
 	}
-	remaining := "0s"
+	remaining := "unknown"
 	if !next.IsZero() && next.After(now) {
 		remaining = next.Sub(now).Round(time.Second).String()
 	}
-	return fmt.Sprintf("[%s, reason=%s, remaining=%s]", ident, reason, remaining)
+	return fmt.Sprintf("[%s, reason=%s, remaining=%s]", ident, logging.SafeDiagnosticForLog(reason), remaining)
 }
 
 func selectorExcludesZeroWeight(selector Selector) bool {
@@ -3700,6 +3706,7 @@ func (m *Manager) inspectPoolAvailabilityForModelAt(
 	registryRef := registry.GetGlobalRegistry()
 	trimmedModel := strings.TrimSpace(model)
 	hasExcluded := len(excluded) > 0
+	loginWait := false
 
 	var snap poolAvailabilitySnapshot
 	for _, candidate := range m.auths {
@@ -3767,7 +3774,9 @@ func (m *Manager) inspectPoolAvailabilityForModelAt(
 				snap.earliest = next
 			}
 		}
+		loginWait = loginWait || awaitsLogin(reason, next)
 	}
+	snap.earliest = capLoginRetry(snap.earliest, now, loginWait)
 	return snap
 }
 
@@ -4087,8 +4096,8 @@ func (m *Manager) warnLogAuthUnavailable(ctx context.Context, providers []string
 		}
 		totalCandidates++
 		checkModel := m.selectionModelForAuth(candidate, model)
-		blocked, reason, next := isAuthBlockedForModelForRequest(ctx, candidate, checkModel, now, opts.Headers)
-		if blocked && reason == blockReasonCooldown {
+		blocked, _, next := isAuthBlockedForModelForRequest(ctx, candidate, checkModel, now, opts.Headers)
+		if blocked {
 			coolingSummaries = append(coolingSummaries, authCoolingSummary(candidate, checkModel, next, now))
 		}
 	}
@@ -4098,9 +4107,9 @@ func (m *Manager) warnLogAuthUnavailable(ctx context.Context, providers []string
 		entry := logEntryWithRequestID(ctx)
 		providerText := strings.Join(providers, ",")
 		if len(providers) == 1 {
-			entry.Warnf("auth unavailable: %d of %d candidate(s) for model %q (provider=%s) are in cooldown: %s", len(coolingSummaries), totalCandidates, model, providerText, strings.Join(coolingSummaries, ", "))
+			entry.Warnf("auth unavailable: %d of %d candidate(s) for model %q (provider=%s) are blocked: %s", len(coolingSummaries), totalCandidates, model, providerText, strings.Join(coolingSummaries, ", "))
 		} else {
-			entry.Warnf("auth unavailable: %d of %d candidate(s) for model %q (providers=%s) are in cooldown: %s", len(coolingSummaries), totalCandidates, model, providerText, strings.Join(coolingSummaries, ", "))
+			entry.Warnf("auth unavailable: %d of %d candidate(s) for model %q (providers=%s) are blocked: %s", len(coolingSummaries), totalCandidates, model, providerText, strings.Join(coolingSummaries, ", "))
 		}
 	}
 }
