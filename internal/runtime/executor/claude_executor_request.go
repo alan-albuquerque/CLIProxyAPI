@@ -3074,7 +3074,8 @@ func (resolver claudeMCPAliasResolver) resolve(name string) (string, bool, error
 
 	server := claudeMCPAliasServer(name)
 	if _, known := resolver.servers[server]; !known {
-		return "", false, nil
+		original, restored := resolver.restoreLostPrefix(name)
+		return original, restored, nil
 	}
 
 	canonicalServerPrefix := "mcp__" + server + "__"
