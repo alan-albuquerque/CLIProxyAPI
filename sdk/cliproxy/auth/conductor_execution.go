@@ -2101,7 +2101,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		executor = executorForAuth(executor, auth)
 		var authErr error
 		didRefreshOnUnauthorized := false
-		for _, upstreamModel := range models {
+		retriedTransport := false
+		for modelIndex := 0; modelIndex < len(models); modelIndex++ {
+			upstreamModel := models[modelIndex]
 			execCtx = m.newUpstreamAttemptContext(execCtx)
 			resultModel := m.stateModelForExecution(auth, routeModel, upstreamModel, pooled)
 			execReq := req
@@ -2273,6 +2275,10 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				authErr = errExec
 				if result.CredentialScope || isImageGenerationDisabledError(errExec) || isAntigravityRetryDelayCeilingExceeded(provider, result.RetryAfter) {
 					break
+				}
+				if !homeMode && !retriedTransport && m.shouldRetrySameAuthOnTransportError(ctx, providers, routeModel, opts, auth.ID, errExec) {
+					retriedTransport = true
+					modelIndex--
 				}
 				continue
 			}
@@ -2461,7 +2467,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 		executor = executorForAuth(executor, auth)
 		var authErr error
 		didRefreshOnUnauthorized := false
-		for _, upstreamModel := range models {
+		retriedTransport := false
+		for modelIndex := 0; modelIndex < len(models); modelIndex++ {
+			upstreamModel := models[modelIndex]
 			execCtx = m.newUpstreamAttemptContext(execCtx)
 			resultModel := m.stateModelForExecution(auth, routeModel, upstreamModel, pooled)
 			execReq := req
@@ -2632,6 +2640,10 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 				authErr = errExec
 				if result.CredentialScope || isAntigravityRetryDelayCeilingExceeded(provider, result.RetryAfter) {
 					break
+				}
+				if !homeMode && !retriedTransport && m.shouldRetrySameAuthOnTransportError(ctx, providers, routeModel, opts, auth.ID, errExec) {
+					retriedTransport = true
+					modelIndex--
 				}
 				continue
 			}
@@ -3141,6 +3153,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 		}
 		streamResult, errStream := m.executeStreamWithModelPoolAndAttemptHook(execCtx, executor, auth, provider, execReq, execOpts, routeModel, streamExecutionModel, models, pooled, aliasResult, routing, !homeMode || selection != nil, selection != nil, onHomeStreamAttempt)
+		if selection == nil && m.shouldRetrySameAuthOnTransportError(ctx, providers, routeModel, opts, auth.ID, errStream) {
+			streamResult, errStream = m.executeStreamWithModelPoolAndAttemptHook(execCtx, executor, auth, provider, execReq, execOpts, routeModel, streamExecutionModel, models, pooled, aliasResult, routing, !homeMode || selection != nil, selection != nil, onHomeStreamAttempt)
+		}
 		if errStream != nil {
 			errStream = markAttemptProvider(errStream, provider)
 			if statusCodeFromError(errStream) == http.StatusPaymentRequired && auth != nil {
@@ -5408,6 +5423,18 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 		}
 		return m.completeVerifyInferenceSuccess(execCtx, auth, provider, stateModel, routeModel, opts, accessToken, credVersion, regEpoch, executionSeq, verifyStreamStart)
 	}
+}
+
+// shouldRetrySameAuthOnTransportError reports whether a request whose connection broke before any
+// response should run once more on the same credential before it fails over, because the session's
+// prompt cache lives there. A pool of one is left to the request-retry rounds, which already repeat
+// it at once.
+func (m *Manager) shouldRetrySameAuthOnTransportError(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, authID string, err error) bool {
+	if !isTransientTransportError(err) || isRequestInvalidError(err) || ctx.Err() != nil {
+		return false
+	}
+	pool := m.inspectPoolAvailabilityForModelAt(ctx, providers, model, opts, time.Now(), map[string]struct{}{authID: {}}, false)
+	return pool.otherCandidates > 0
 }
 
 func isCrossAccountFailoverAttempt(pickMeta map[string]any, attempted, refused map[string]struct{}, priorAttempted *requestAuthIDSet, authID string) bool {
